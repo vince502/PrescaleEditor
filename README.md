@@ -4,8 +4,8 @@ A lightweight Flask app to view and edit the HLT prescale CSV in a spreadsheet-l
 
 ### Features
 - Tabbed UI: switch between HLT (CSV) and L1 (XML)
-- Loads `HLT08Jul4PM.csv` by default (config: `CSV_PATH`)
-- Loads `L1PSTable.xml` by default (config: `L1_XML_PATH`)
+- Loads `.csv` by default (config: `CSV_PATH`)
+- Loads `.xml` by default (config: `L1_XML_PATH`)
 - Inline, cell-by-cell editing (first column read-only)
 - HLT validation: integer only, non-empty
 - L1 validation: number with up to 3 decimals, non-empty
@@ -24,12 +24,12 @@ pip install -r requirements.txt
 ### Run
 ```bash
 export FLASK_APP=app.py
-export CSV_PATH="/Users/soohwan/RunPrep/2025/L1Prescale/HLT08Jul4PM.csv"  # optional
-export L1_XML_PATH="/Users/soohwan/RunPrep/2025/L1Prescale/L1PSTable.xml"  # optional
+export CSV_PATH=<csv file>  # optional
+export L1_XML_PATH=<xml file>  # optional
 python app.py
 ```
 
-Then open `http://localhost:5000` in your browser.
+Then open `http://localhost:5023` in your browser.
 
 ### Notes
 - The first column (`HLT Name`) is read-only in the UI to avoid accidental renames.
