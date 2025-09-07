@@ -44,6 +44,8 @@
       button { padding: 6px 10px; border: 1px solid #d1d5db; background: #fff; border-radius: 6px; cursor: pointer; }
       button:hover { background: #f3f4f6; }
       input[type="text"] { padding: 6px 10px; border: 1px solid #d1d5db; border-radius: 6px; width: 320px; }
+      .init-panel { display:none; background:#fff7ed; border:1px solid #fed7aa; color:#7c2d12; padding:10px; border-radius:8px; margin:8px 0 10px 0; }
+      .init-panel h4 { margin: 0 0 6px 0; }
     </style>
   </head>
   <body>
@@ -58,12 +60,14 @@
           <select id="verType">
             <option value="l1">L1 XML</option>
             <option value="hlt">HLT CSV</option>
+            <option value="columns">Columns model</option>
           </select>
           <input id="verNote" type="text" placeholder="note" style="flex:1;">
         </div>
         <div style="display:flex; gap:6px; margin-bottom:10px;">
           <button id="verSave">Save</button>
           <button id="verRefresh">Refresh</button>
+          <a id="dlColumns" href="/download/columns" download><button type="button">DL Columns</button></a>
         </div>
         <div id="verList" class="versions"></div>
       </aside>
@@ -78,6 +82,7 @@
         <a id="downloadBtn" href="/download/hlt" download>
           <button type="button" id="downloadBtnInner">Download</button>
         </a>
+        <button id="openBuilder">Project Builder…</button>
         <button id="toggleLeft">Left panel</button>
         <button id="toggleRight">Right panel</button>
         <label>
@@ -209,12 +214,53 @@
       </form>
     </dialog>
 
+    <dialog id="builderDialog">
+      <form method="dialog">
+        <h3>Project Builder</h3>
+        <p style="margin:4px 0 10px 0; color:#374151;">Choose sources for HLT and L1. On build, columns must match exactly.</p>
+        <fieldset style="border:1px solid #e5e7eb; border-radius:6px; padding:8px; margin-bottom:10px;">
+          <legend>HLT Source</legend>
+          <label style="margin-right:12px;"><input type="radio" name="hltSrc" value="upload" checked> Upload CSV</label>
+          <label><input type="radio" name="hltSrc" value="current"> Use current</label>
+          <div style="margin-top:8px;">
+            <input type="file" id="builderHltFile" accept=".csv,text/csv">
+          </div>
+        </fieldset>
+        <fieldset style="border:1px solid #e5e7eb; border-radius:6px; padding:8px;">
+          <legend>L1 Source</legend>
+          <label style="margin-right:12px;"><input type="radio" name="l1Src" value="upload" checked> Upload XML</label>
+          <label><input type="radio" name="l1Src" value="current"> Use current</label>
+          <div style="margin-top:8px;">
+            <input type="file" id="builderL1File" accept=".xml,text/xml,application/xml">
+          </div>
+        </fieldset>
+        <menu>
+          <button id="builderBuild" value="build">Build</button>
+          <button value="cancel">Close</button>
+        </menu>
+        <pre id="builderOut" style="max-height:180px; overflow:auto; background:#f8fafc; border:1px solid #e2e8f0; padding:8px; border-radius:6px;"></pre>
+      </form>
+    </dialog>
+
     <script>
       const statusEl = document.getElementById('status');
       const theadEl = document.getElementById('thead');
       const tbodyEl = document.getElementById('tbody');
       const reloadBtn = document.getElementById('reloadBtn');
       const rowFilterInput = document.getElementById('rowFilter');
+      const openBuilderBtn = document.getElementById('openBuilder');
+      const builderDialog = document.getElementById('builderDialog');
+      const builderHltFile = document.getElementById('builderHltFile');
+      const builderL1File = document.getElementById('builderL1File');
+      const builderOut = document.getElementById('builderOut');
+      const builderBuild = document.getElementById('builderBuild');
+      const fileCsv = document.createElement('input'); fileCsv.type = 'file'; fileCsv.accept = '.csv,text/csv'; fileCsv.style.display = 'none';
+      const fileXml = document.createElement('input'); fileXml.type = 'file'; fileXml.accept = '.xml,text/xml,application/xml'; fileXml.style.display = 'none';
+      const btnImportProject = document.getElementById('btnImportProject');
+      const fileProjectCsv = document.createElement('input'); fileProjectCsv.type = 'file'; fileProjectCsv.accept = '.csv,text/csv'; fileProjectCsv.style.display = 'none';
+      const fileProjectXml = document.createElement('input'); fileProjectXml.type = 'file'; fileProjectXml.accept = '.xml,text/xml,application/xml'; fileProjectXml.style.display = 'none';
+      document.body.appendChild(fileCsv); document.body.appendChild(fileXml);
+      document.body.appendChild(fileProjectCsv); document.body.appendChild(fileProjectXml);
 
       let mode = 'hlt'; // 'hlt' or 'l1'
       let header = [];
@@ -243,6 +289,28 @@
         renderTable();
         setStatus('Loaded');
         if (mode === 'l1') { populateL1TrendFromData(); drawL1Trend(); }
+      }
+
+      async function refreshInitPanel() {
+        try {
+          const r = await fetch('/columns');
+          const j = await r.json();
+          const empty = !j.columns || j.columns.length === 0;
+          initPanel.style.display = empty ? 'block' : 'none';
+        } catch (e) {
+          initPanel.style.display = 'none';
+        }
+      }
+
+      async function uploadFile(url, file) {
+        const fd = new FormData();
+        fd.append('file', file);
+        setStatus('Uploading…');
+        const r = await fetch(url, { method: 'POST', body: fd });
+        const j = await r.json();
+        if (!j.ok) throw new Error(j.error || 'Upload error');
+        setStatus('Uploaded');
+        await fetchData();
       }
 
       function getGroupKey(name) {
@@ -281,9 +349,16 @@
         // Head
         theadEl.innerHTML = '';
         const trHead = document.createElement('tr');
-        header.forEach((h) => {
+        header.forEach((h, hIdx) => {
           const th = document.createElement('th');
           th.textContent = h;
+          if (mode === 'l1' && hIdx >= 2) {
+            th.style.position = 'relative';
+            th.addEventListener('contextmenu', (e) => {
+              e.preventDefault();
+              showColMenu(e.clientX, e.clientY, hIdx - 2); // prescale ordinal
+            });
+          }
           trHead.appendChild(th);
         });
         theadEl.appendChild(trHead);
@@ -370,6 +445,49 @@
           });
         });
       }
+
+      // Column context menu
+      let colMenu = null;
+      function ensureColMenu() {
+        if (colMenu) return colMenu;
+        colMenu = document.createElement('div');
+        colMenu.style.position = 'fixed'; colMenu.style.zIndex = 1000; colMenu.style.display = 'none';
+        colMenu.style.background = '#fff'; colMenu.style.border = '1px solid #e5e7eb'; colMenu.style.borderRadius = '6px'; colMenu.style.boxShadow = '0 4px 16px rgba(0,0,0,0.08)';
+        function addItem(label, onClick) {
+          const it = document.createElement('div'); it.textContent = label; it.style.padding = '6px 10px'; it.style.cursor = 'pointer';
+          it.onmouseover = () => it.style.background = '#f1f5f9'; it.onmouseout = () => it.style.background = '#fff';
+          it.onclick = () => { hideColMenu(); onClick(); };
+          colMenu.appendChild(it);
+        }
+        addItem('Add column to right', async () => {
+          const name = prompt('New column name', 'NewCol'); if (!name) return;
+          const ord = colMenu._ord;
+          await fetch('/l1/columns/add', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ afterOrdinal: ord, name }) });
+          fetchData();
+        });
+        addItem('Delete column', async () => {
+          const ord = colMenu._ord; if (!confirm('Delete this column?')) return;
+          await fetch('/l1/columns/delete', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ columnOrdinal: ord }) });
+          fetchData();
+        });
+        addItem('Move left', async () => {
+          const ord = colMenu._ord; if (ord === 0) return;
+          await fetch('/l1/columns/move', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ fromOrdinal: ord, toOrdinal: ord - 1 }) });
+          fetchData();
+        });
+        addItem('Move right', async () => {
+          const ord = colMenu._ord; if (ord >= (header.length - 3)) return; // last prescale
+          await fetch('/l1/columns/move', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ fromOrdinal: ord, toOrdinal: ord + 1 }) });
+          fetchData();
+        });
+        document.body.appendChild(colMenu);
+        document.addEventListener('click', hideColMenu);
+        return colMenu;
+      }
+      function showColMenu(x, y, ord) {
+        const m = ensureColMenu(); m.style.left = x + 'px'; m.style.top = y + 'px'; m.style.display = 'block'; m._ord = ord;
+      }
+      function hideColMenu() { if (colMenu) colMenu.style.display = 'none'; }
 
       function isValidHltValue(v) {
         // integer only, non-empty
@@ -796,7 +914,9 @@
       async function populateZbPanel() {
         const algos = await fetch('/l1/algorithms').then(r => r.json());
         zbAlgo.innerHTML = '';
-        (algos.algorithms || []).forEach(a => { const opt = document.createElement('option'); opt.value=a; opt.textContent=a; zbAlgo.appendChild(opt); });
+        const filtered = (algos.algorithms || []).filter(a => /(ZeroBias|Bunch|Train|Orbit)/i.test(a));
+        const list = filtered.length ? filtered : (algos.algorithms || []);
+        list.forEach(a => { const opt = document.createElement('option'); opt.value=a; opt.textContent=a; zbAlgo.appendChild(opt); });
         const schemes = await fetch('/schemes').then(r => r.json());
         zbScheme.innerHTML = '';
         (schemes.files || []).forEach(s => { const opt = document.createElement('option'); opt.value=s; opt.textContent=s; zbScheme.appendChild(opt); });
@@ -804,10 +924,12 @@
         zbHeader = hdr.header || [];
         // populate column name select from header (skip index 0 which is Algorithm)
         zbColSelect.innerHTML = '';
-        for (let i = 1; i < zbHeader.length; i++) {
+        // L1 header is [Bit, Algorithm, PS1, PS2, ...]; build select for prescales only
+        for (let hIdx = 2; hIdx < zbHeader.length; hIdx++) {
+          const ordinal = hIdx - 1; // PS1 => 1
           const opt = document.createElement('option');
-          opt.value = String(i);
-          opt.textContent = zbHeader[i];
+          opt.value = String(ordinal);
+          opt.textContent = zbHeader[hIdx];
           zbColSelect.appendChild(opt);
         }
         // sync initial selection
@@ -816,18 +938,19 @@
         drawZbPlot();
       }
       function updateZbColLabel() {
-        const idx = parseInt(zbCol.value || '1', 10);
-        const name = (zbHeader && zbHeader[idx]) ? zbHeader[idx] : '(invalid)';
+        const ord = parseInt(zbCol.value || '1', 10);
+        const headerIdx = ord + 1; // shift past Bit(0) and Algorithm(1)
+        const name = (zbHeader && zbHeader[headerIdx]) ? zbHeader[headerIdx] : '(invalid)';
         document.getElementById('zbColLabel').textContent = `Column: ${name}`;
       }
       zbCol?.addEventListener('input', () => {
         // clamp and sync select
-        let idx = parseInt(zbCol.value || '1', 10);
-        if (Number.isNaN(idx)) idx = 1;
-        const maxIdx = Math.max(1, (zbHeader?.length || 2) - 1);
-        if (idx < 1) idx = 1; if (idx > maxIdx) idx = maxIdx;
-        zbCol.value = String(idx);
-        zbColSelect.value = String(idx);
+        let ord = parseInt(zbCol.value || '1', 10);
+        if (Number.isNaN(ord)) ord = 1;
+        const maxOrd = Math.max(1, (zbHeader?.length || 2) - 2);
+        if (ord < 1) ord = 1; if (ord > maxOrd) ord = maxOrd;
+        zbCol.value = String(ord);
+        zbColSelect.value = String(ord);
         updateZbColLabel();
         drawZbPlot();
       });
@@ -852,6 +975,98 @@
         const j = await r.json();
         zbOut.textContent = JSON.stringify(j, null, 2);
         if (j.ok) { fetchData(); }
+      });
+
+      openBuilderBtn?.addEventListener('click', async () => {
+        // Default selections based on availability
+        try {
+          const hz = await fetch('/healthz').then(r => r.json());
+          const hltRadioUpload = builderDialog.querySelector('input[name="hltSrc"][value="upload"]');
+          const hltRadioCurrent = builderDialog.querySelector('input[name="hltSrc"][value="current"]');
+          const l1RadioUpload = builderDialog.querySelector('input[name="l1Src"][value="upload"]');
+          const l1RadioCurrent = builderDialog.querySelector('input[name="l1Src"][value="current"]');
+          const hasCSV = !!hz.csv_exists; const hasL1 = !!hz.l1_xml_exists;
+          // If file exists, default to current; else upload
+          hltRadioCurrent.checked = hasCSV; hltRadioUpload.checked = !hasCSV;
+          l1RadioCurrent.checked = hasL1; l1RadioUpload.checked = !hasL1;
+        } catch {}
+        builderOut.textContent = '';
+        builderDialog.showModal();
+      });
+
+      builderBuild?.addEventListener('click', async (e) => {
+        e.preventDefault();
+        builderOut.textContent = '';
+        const hltSrc = builderDialog.querySelector('input[name="hltSrc"]:checked')?.value;
+        const l1Src = builderDialog.querySelector('input[name="l1Src"]:checked')?.value;
+        try {
+          const hz = await fetch('/healthz').then(r => r.json());
+          const hasCSV = !!hz.csv_exists; const hasL1 = !!hz.l1_xml_exists;
+          // Validate selections against availability
+          if (hltSrc === 'current' && !hasCSV) throw new Error('No current HLT CSV available');
+          if (l1Src === 'current' && !hasL1) throw new Error('No current L1 XML available');
+          // Route by selection
+          if (hltSrc === 'upload' && l1Src === 'upload') {
+            // project import
+            if (!builderHltFile.files?.length) throw new Error('Select HLT CSV');
+            if (!builderL1File.files?.length) throw new Error('Select L1 XML');
+            const fd = new FormData(); fd.append('hlt', builderHltFile.files[0]); fd.append('l1', builderL1File.files[0]);
+            const r = await fetch('/upload/project', { method: 'POST', body: fd }); const j = await r.json();
+            if (!j.ok) throw new Error(j.error || 'Import error');
+            builderOut.textContent = JSON.stringify(j, null, 2);
+          } else if (hltSrc === 'upload' && l1Src === 'current') {
+            if (!builderHltFile.files?.length) throw new Error('Select HLT CSV');
+            const fd = new FormData(); fd.append('file', builderHltFile.files[0]);
+            const r = await fetch('/upload/hlt', { method: 'POST', body: fd }); const j = await r.json();
+            if (!j.ok) throw new Error((j.error || 'HLT import error') + (j.diff ? '\n' + JSON.stringify(j.diff, null, 2) : ''));
+            builderOut.textContent = JSON.stringify(j, null, 2);
+          } else if (hltSrc === 'current' && l1Src === 'upload') {
+            if (!builderL1File.files?.length) throw new Error('Select L1 XML');
+            const fd = new FormData(); fd.append('file', builderL1File.files[0]);
+            const r = await fetch('/upload/l1', { method: 'POST', body: fd }); const j = await r.json();
+            if (!j.ok) throw new Error((j.error || 'L1 import error') + (j.diff ? '\n' + JSON.stringify(j.diff, null, 2) : ''));
+            builderOut.textContent = JSON.stringify(j, null, 2);
+          } else {
+            // both current
+            const r = await fetch('/columns/sync', { method: 'POST' }); const j = await r.json();
+            if (!j.ok) throw new Error(j.error || 'Sync error');
+            builderOut.textContent = 'Synced current HLT and L1 using canonical columns';
+          }
+          await fetchData();
+        } catch (err) {
+          builderOut.textContent = String(err.message || err);
+        }
+      });
+
+      btnImportCsv?.addEventListener('click', () => fileCsv.click());
+      btnImportXml?.addEventListener('click', () => fileXml.click());
+      sbImportCsv?.addEventListener('click', () => fileCsv.click());
+      sbImportXml?.addEventListener('click', () => fileXml.click());
+      btnImportProject?.addEventListener('click', async () => {
+        // Ask for both files sequentially
+        alert('Select your HLT CSV');
+        fileProjectCsv.click();
+      });
+      fileProjectCsv.addEventListener('change', () => {
+        if (!fileProjectCsv.files || fileProjectCsv.files.length === 0) return;
+        alert('Select your L1 XML');
+        fileProjectXml.click();
+      });
+      fileProjectXml.addEventListener('change', async () => {
+        if (!fileProjectCsv.files || !fileProjectXml.files) return;
+        const csv = fileProjectCsv.files[0]; const xml = fileProjectXml.files[0];
+        if (!csv || !xml) return;
+        try {
+          const fd = new FormData(); fd.append('hlt', csv); fd.append('l1', xml);
+          setStatus('Uploading project…');
+          const r = await fetch('/upload/project', { method: 'POST', body: fd });
+          const j = await r.json();
+          if (!j.ok) throw new Error(j.error || 'Upload error');
+          setStatus('Uploaded');
+          await fetchData();
+          alert('Project imported');
+        } catch (e) { alert(e.message); }
+        fileProjectCsv.value = ''; fileProjectXml.value = '';
       });
     </script>
   </body>

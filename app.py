@@ -28,6 +28,7 @@ _executor = ThreadPoolExecutor(max_workers=2)
 FILLING_SCHEMES_DIR = os.path.join(BASE_DIR, "filling_schemes")
 L1_CONFIGS_DIR = os.path.join(BASE_DIR, "l1_configs")
 VERSIONS_DIR = os.path.join(BASE_DIR, "versions")
+COLUMNS_FILE = os.path.join(BASE_DIR, "columns.json")
 
 
 def read_csv_rows(csv_path: str) -> List[List[str]]:
@@ -408,6 +409,15 @@ def download_l1():
     return send_file(L1_XML_PATH, as_attachment=True, download_name=filename)
 
 
+@app.get("/download/columns")
+def download_columns():
+    cols = _read_canonical_columns()
+    if not os.path.isfile(COLUMNS_FILE):
+        _write_canonical_columns(cols)
+    filename = os.path.basename(COLUMNS_FILE)
+    return send_file(COLUMNS_FILE, as_attachment=True, download_name=filename)
+
+
 # Filling scheme utilities
 def list_filling_schemes():
     if not os.path.isdir(FILLING_SCHEMES_DIR):
@@ -609,14 +619,58 @@ def _compute_zb_prescale_value(target_rate_hz: float) -> float:
     return float(f"{max(0.001, val):.3f}")
 
 
+def _get_l1_prescale_names(tree: ET.ElementTree) -> List[str]:
+    root = tree.getroot()
+    table_param = _find_l1_table(root)
+    if table_param is None:
+        return []
+    cols = table_param.find("columns")
+    if cols is None or not (cols.text or "").strip():
+        return []
+    raw = [c.strip() for c in cols.text.split(",")]
+    # first entry is algo/prescale-index, rest are prescale columns possibly with index prefixes like '0:Emergency'
+    names: List[str] = []
+    for entry in raw[1:]:
+        parts = entry.split(":", 1)
+        names.append(parts[-1].strip())
+    return names
+
+
+def _resolve_l1_column_index(tree: ET.ElementTree, payload: dict) -> int | None:
+    # Return row column index for XML rows where rows are [Algorithm, PS1, PS2, ...]
+    # Prefer by name; else support zero-based ordinal; finally accept legacy 1-based index.
+    prescale_names = _get_l1_prescale_names(tree)
+    col_name = payload.get("columnName")
+    if isinstance(col_name, str) and col_name.strip():
+        try:
+            ordinal = prescale_names.index(col_name.strip())
+            return 1 + ordinal
+        except ValueError:
+            return None
+    if payload.get("columnOrdinal") is not None:
+        try:
+            ordinal = int(payload.get("columnOrdinal"))
+            return 1 + ordinal
+        except Exception:
+            return None
+    if payload.get("columnIndex") is not None:
+        try:
+            legacy = int(payload.get("columnIndex"))
+            return legacy
+        except Exception:
+            return None
+    return None
+
+
 @app.post("/l1/assign-zb")
 def l1_assign_zb():
     payload = request.get_json(silent=True) or {}
     alg_name = (payload.get("algorithm") or "").strip()
     try:
-        col_index = int(payload.get("columnIndex"))
+        # resolve by name/ordinal/index
+        col_index = None
     except Exception:
-        return jsonify({"ok": False, "error": "Invalid columnIndex"}), 400
+        col_index = None
     try:
         target_rate = float(payload.get("targetRateHz", 0))
     except Exception:
@@ -627,6 +681,11 @@ def l1_assign_zb():
         return jsonify({"ok": False, "error": f"L1 XML not found at {L1_XML_PATH}"}), 404
 
     tree = ET.parse(L1_XML_PATH)
+    # compute column index
+    resolved = _resolve_l1_column_index(tree, payload)
+    if resolved is None or resolved < 1:
+        return jsonify({"ok": False, "error": "Invalid or unknown column selection"}), 400
+    col_index = resolved
     rows = _read_l1_table_rows(tree)
     if not rows:
         return jsonify({"ok": False, "error": "L1 table not found in XML"}), 400
@@ -681,10 +740,7 @@ def _next_prime_not_dividing(start: float, forbidden: list[int]) -> int:
 def l1_assign_zb_prime():
     payload = request.get_json(silent=True) or {}
     alg_name = (payload.get("algorithm") or "").strip()
-    try:
-        col_index = int(payload.get("columnIndex"))
-    except Exception:
-        return jsonify({"ok": False, "error": "Invalid columnIndex"}), 400
+    # column index resolved later with xml tree
     try:
         target_rate = float(payload.get("targetRateHz", 0))
     except Exception:
@@ -724,6 +780,11 @@ def l1_assign_zb_prime():
     ps_int = _next_prime_not_dividing(init_ps, [nr_bunches, nr_trains]) if init_ps > 0 else 0
 
     tree = ET.parse(L1_XML_PATH)
+    # resolve column index by name/ordinal/index
+    resolved = _resolve_l1_column_index(tree, payload)
+    if resolved is None or resolved < 1:
+        return jsonify({"ok": False, "error": "Invalid or unknown column selection"}), 400
+    col_index = resolved
     rows = _read_l1_table_rows(tree)
     if not rows:
         return jsonify({"ok": False, "error": "L1 table not found in XML"}), 400
@@ -758,6 +819,7 @@ def l1_assign_zb_prime():
 def _ensure_versions():
     os.makedirs(os.path.join(VERSIONS_DIR, "l1"), exist_ok=True)
     os.makedirs(os.path.join(VERSIONS_DIR, "hlt"), exist_ok=True)
+    os.makedirs(os.path.join(VERSIONS_DIR, "columns"), exist_ok=True)
 
 
 def _sanitize_note(note: str) -> str:
@@ -775,16 +837,26 @@ def versions_save():
     payload = request.get_json(silent=True) or {}
     vtype = (payload.get("type") or "").lower()
     note = _sanitize_note(str(payload.get("note") or ""))
-    if vtype not in ("l1", "hlt"):
-        return jsonify({"ok": False, "error": "type must be 'l1' or 'hlt'"}), 400
+    if vtype not in ("l1", "hlt", "columns"):
+        return jsonify({"ok": False, "error": "type must be 'l1', 'hlt' or 'columns'"}), 400
     _ensure_versions()
     timestamp = datetime.utcnow().strftime("%Y%m%d_%H%M%S")
     if vtype == "l1":
         src = L1_XML_PATH
         ext = ".xml"
-    else:
+    elif vtype == "hlt":
         src = CSV_PATH
         ext = ".csv"
+    else:
+        # columns model
+        cols = _read_canonical_columns()
+        if not cols:
+            return jsonify({"ok": False, "error": "No columns model available"}), 400
+        base = f"{vtype}_{timestamp}" + (f"_{note}" if note else "") + ".json"
+        dest = os.path.join(VERSIONS_DIR, vtype, base)
+        with open(dest, "w") as f:
+            json.dump({"prescales": cols}, f, indent=2)
+        return jsonify({"ok": True, "file": base})
     if not os.path.exists(src):
         return jsonify({"ok": False, "error": f"source not found: {src}"}), 404
     base = f"{vtype}_{timestamp}" + (f"_{note}" if note else "") + ext
@@ -796,8 +868,8 @@ def versions_save():
 @app.get("/versions/list")
 def versions_list():
     vtype = (request.args.get("type") or "").lower()
-    if vtype not in ("l1", "hlt"):
-        return jsonify({"ok": False, "error": "type must be 'l1' or 'hlt'"}), 400
+    if vtype not in ("l1", "hlt", "columns"):
+        return jsonify({"ok": False, "error": "type must be 'l1', 'hlt' or 'columns'"}), 400
     _ensure_versions()
     dirp = os.path.join(VERSIONS_DIR, vtype)
     items = []
@@ -813,7 +885,7 @@ def versions_list():
 def versions_download():
     vtype = (request.args.get("type") or "").lower()
     name = request.args.get("name") or ""
-    if vtype not in ("l1", "hlt") or not name:
+    if vtype not in ("l1", "hlt", "columns") or not name:
         return jsonify({"ok": False, "error": "invalid params"}), 400
     path = os.path.join(VERSIONS_DIR, vtype, name)
     if not os.path.isfile(path):
@@ -826,11 +898,24 @@ def versions_restore():
     payload = request.get_json(silent=True) or {}
     vtype = (payload.get("type") or "").lower()
     name = payload.get("name") or ""
-    if vtype not in ("l1", "hlt") or not name:
+    if vtype not in ("l1", "hlt", "columns") or not name:
         return jsonify({"ok": False, "error": "invalid params"}), 400
     src = os.path.join(VERSIONS_DIR, vtype, name)
     if not os.path.isfile(src):
         return jsonify({"ok": False, "error": "not found"}), 404
+    if vtype == "columns":
+        with open(src, "r") as f:
+            j = json.load(f)
+        names = j.get("prescales", []) if isinstance(j, dict) else []
+        if not isinstance(names, list):
+            return jsonify({"ok": False, "error": "Invalid columns model file"}), 400
+        _write_canonical_columns([str(x) for x in names])
+        # Apply to both if available
+        if os.path.exists(CSV_PATH):
+            _apply_columns_to_csv([str(x) for x in names])
+        if os.path.exists(L1_XML_PATH):
+            _apply_columns_to_l1([str(x) for x in names])
+        return jsonify({"ok": True, "restored": name, "columns": [str(x) for x in names]})
     dest = L1_XML_PATH if vtype == "l1" else CSV_PATH
     shutil.copy2(src, dest)
     return jsonify({"ok": True, "restored": name})
@@ -888,6 +973,422 @@ def l1_configs_save():
     with open(path, "w") as f:
         json.dump(config, f, indent=2)
     return jsonify({"ok": True, "file": os.path.basename(path)})
+
+
+def _get_l1_columns_raw(tree: ET.ElementTree) -> tuple[str, List[str]]:
+    root = tree.getroot()
+    table_param = _find_l1_table(root)
+    if table_param is None:
+        return ("algo/prescale-index", [])
+    cols = table_param.find("columns")
+    if cols is None or not (cols.text or "").strip():
+        return ("algo/prescale-index", [])
+    raw = [c.strip() for c in cols.text.split(",")]
+    first_label = raw[0] if raw else "algo/prescale-index"
+    names: List[str] = []
+    for entry in raw[1:]:
+        parts = entry.split(":", 1)
+        names.append(parts[-1].strip())
+    return (first_label, names)
+
+
+def _set_l1_columns_raw(tree: ET.ElementTree, first_label: str, names: List[str]) -> None:
+    root = tree.getroot()
+    table_param = _find_l1_table(root)
+    if table_param is None:
+        raise ValueError("L1 columns not found")
+    cols = table_param.find("columns")
+    if cols is None:
+        cols = ET.SubElement(table_param, "columns")
+    parts = [first_label]
+    for i, nm in enumerate(names):
+        parts.append(f"{i}:{nm}")
+    cols.text = ", ".join(parts)
+
+
+@app.post("/l1/columns/delete")
+def l1_columns_delete():
+    payload = request.get_json(silent=True) or {}
+    try:
+        ordinal = int(payload.get("columnOrdinal"))
+    except Exception:
+        return jsonify({"ok": False, "error": "Invalid columnOrdinal"}), 400
+    if not os.path.exists(L1_XML_PATH) or not os.path.exists(CSV_PATH):
+        return jsonify({"ok": False, "error": "Inputs not found"}), 404
+    tree = ET.parse(L1_XML_PATH)
+    first_label, names = _get_l1_columns_raw(tree)
+    if ordinal < 0 or ordinal >= len(names):
+        return jsonify({"ok": False, "error": "columnOrdinal out of range"}), 400
+    del names[ordinal]
+    # Apply to both backends and persist canonical
+    _write_canonical_columns(names)
+    _apply_columns_to_csv(names)
+    _apply_columns_to_l1(names)
+    return jsonify({"ok": True, "columns": names})
+
+
+@app.post("/l1/columns/add")
+def l1_columns_add():
+    payload = request.get_json(silent=True) or {}
+    try:
+        after_ordinal = int(payload.get("afterOrdinal", -1))
+    except Exception:
+        return jsonify({"ok": False, "error": "Invalid afterOrdinal"}), 400
+    name = (payload.get("name") or "NewCol").strip()
+    if not os.path.exists(L1_XML_PATH) or not os.path.exists(CSV_PATH):
+        return jsonify({"ok": False, "error": "Inputs not found"}), 404
+    tree = ET.parse(L1_XML_PATH)
+    first_label, names = _get_l1_columns_raw(tree)
+    insert_at = max(0, min(len(names), after_ordinal + 1))
+    names.insert(insert_at, name)
+    _write_canonical_columns(names)
+    _apply_columns_to_csv(names)
+    _apply_columns_to_l1(names)
+    return jsonify({"ok": True, "columns": names})
+
+
+@app.post("/l1/columns/move")
+def l1_columns_move():
+    payload = request.get_json(silent=True) or {}
+    try:
+        from_ord = int(payload.get("fromOrdinal"))
+        to_ord = int(payload.get("toOrdinal"))
+    except Exception:
+        return jsonify({"ok": False, "error": "Invalid ordinals"}), 400
+    if not os.path.exists(L1_XML_PATH) or not os.path.exists(CSV_PATH):
+        return jsonify({"ok": False, "error": "Inputs not found"}), 404
+    tree = ET.parse(L1_XML_PATH)
+    first_label, names = _get_l1_columns_raw(tree)
+    if from_ord < 0 or from_ord >= len(names) or to_ord < 0 or to_ord >= len(names):
+        return jsonify({"ok": False, "error": "ordinal out of range"}), 400
+    if from_ord != to_ord:
+        nm = names.pop(from_ord)
+        names.insert(to_ord, nm)
+    _write_canonical_columns(names)
+    _apply_columns_to_csv(names)
+    _apply_columns_to_l1(names)
+    return jsonify({"ok": True, "columns": names})
+
+
+# Canonical columns API
+@app.get("/columns")
+def get_columns():
+    return jsonify({"ok": True, "columns": _read_canonical_columns()})
+
+
+@app.post("/columns")
+def set_columns():
+    payload = request.get_json(silent=True) or {}
+    cols = payload.get("columns")
+    if not isinstance(cols, list) or not all(isinstance(x, str) for x in cols):
+        return jsonify({"ok": False, "error": "columns must be a list of strings"}), 400
+    names = [c.strip() for c in cols]
+    _write_canonical_columns(names)
+    if os.path.exists(CSV_PATH):
+        _apply_columns_to_csv(names)
+    if os.path.exists(L1_XML_PATH):
+        _apply_columns_to_l1(names)
+    return jsonify({"ok": True, "columns": names})
+
+
+@app.post("/columns/sync")
+def sync_columns():
+    names = _read_canonical_columns()
+    if not names:
+        return jsonify({"ok": False, "error": "No canonical columns available"}), 400
+    if os.path.exists(CSV_PATH):
+        _apply_columns_to_csv(names)
+    if os.path.exists(L1_XML_PATH):
+        _apply_columns_to_l1(names)
+    return jsonify({"ok": True, "columns": names})
+
+
+def _read_canonical_columns() -> List[str]:
+    try:
+        if os.path.isfile(COLUMNS_FILE):
+            with open(COLUMNS_FILE, "r") as f:
+                j = json.load(f)
+                cols = j.get("prescales", [])
+                if isinstance(cols, list):
+                    return [str(x) for x in cols]
+    except Exception:
+        pass
+    # derive from existing files
+    # prefer CSV if present
+    try:
+        if os.path.isfile(CSV_PATH):
+            rows = read_csv_rows(CSV_PATH)
+            if rows:
+                hdr = rows[0]
+                if len(hdr) >= 2:
+                    return hdr[1:]
+    except Exception:
+        pass
+    try:
+        if os.path.isfile(L1_XML_PATH):
+            tree = ET.parse(L1_XML_PATH)
+            _, names = _get_l1_columns_raw(tree)
+            return names
+    except Exception:
+        pass
+    return []
+
+
+def _write_canonical_columns(names: List[str]) -> None:
+    try:
+        with open(COLUMNS_FILE, "w") as f:
+            json.dump({"prescales": names}, f, indent=2)
+    except Exception:
+        pass
+
+
+def _apply_columns_to_csv(names: List[str]) -> None:
+    rows = read_csv_rows(CSV_PATH)
+    if not rows:
+        return
+    header_row = rows[0]
+    old_names = header_row[1:] if len(header_row) > 1 else []
+    name_to_idx = {nm: i for i, nm in enumerate(old_names)}
+    # update header
+    new_header = [header_row[0]] + names
+    new_rows = [new_header]
+    for r in rows[1:]:
+        base = r[0] if r else ""
+        old_values = r[1:]
+        vals = []
+        for nm in names:
+            if nm in name_to_idx:
+                oi = name_to_idx[nm]
+                vals.append(old_values[oi] if oi < len(old_values) else "1")
+            else:
+                vals.append("1")
+        new_rows.append([base] + vals)
+    write_csv_rows(CSV_PATH, new_rows)
+
+
+def _apply_columns_to_l1(names: List[str]) -> None:
+    tree = ET.parse(L1_XML_PATH)
+    first_label, old_names = _get_l1_columns_raw(tree)
+    old_name_to_idx = {nm: i for i, nm in enumerate(old_names)}
+    rows = _read_l1_table_rows(tree)
+    for i, r in enumerate(rows):
+        algo = r[0]
+        old_vals = r[1:]
+        vals = []
+        for nm in names:
+            if nm in old_name_to_idx:
+                oi = old_name_to_idx[nm]
+                vals.append(old_vals[oi] if oi < len(old_vals) else "1")
+            else:
+                vals.append("1")
+        rows[i] = [algo] + vals
+    with _xml_write_lock:
+        _set_l1_columns_raw(tree, first_label, names)
+        _write_l1_table_rows(tree, rows)
+        tree.write(L1_XML_PATH, encoding="utf-8", xml_declaration=True)
+
+
+def _derive_columns_from_csv_rows(rows: List[List[str]]) -> List[str]:
+    if not rows or len(rows[0]) < 2:
+        raise ValueError("CSV must have at least two columns (name + prescales)")
+    header = rows[0]
+    names = [str(x).strip() for x in header[1:]]
+    if any(n == "" for n in names):
+        raise ValueError("CSV header has empty prescale column names")
+    if len(set(names)) != len(names):
+        raise ValueError("CSV header has duplicate prescale column names")
+    return names
+
+
+def _derive_columns_from_l1_root(root: ET.Element) -> List[str]:
+    table_param = _find_l1_table(root)
+    if table_param is None:
+        raise ValueError("L1 XML missing <param id='prescales'> table")
+    cols_node = table_param.find("columns")
+    if cols_node is None or not (cols_node.text or "").strip():
+        raise ValueError("L1 XML missing columns")
+    raw_cols = [c.strip() for c in cols_node.text.split(",")]
+    if len(raw_cols) < 2:
+        raise ValueError("L1 XML columns must include algo/prescale-index and at least one prescale")
+    prescale_names: List[str] = []
+    for entry in raw_cols[1:]:
+        parts = entry.split(":", 1)
+        name = parts[-1].strip()
+        if not name:
+            raise ValueError("L1 XML has empty prescale column name")
+        prescale_names.append(name)
+    if len(set(prescale_names)) != len(prescale_names):
+        raise ValueError("L1 XML has duplicate prescale column names")
+    return prescale_names
+
+
+def _diff_columns(a: List[str], b: List[str]) -> dict:
+    aset, bset = set(a), set(b)
+    return {
+        "equal": a == b,
+        "missing_in_b": [x for x in a if x not in bset],
+        "extra_in_b": [x for x in b if x not in aset],
+        "order_diff": (len(a) == len(b)) and (a != b) and (aset == bset),
+    }
+
+
+@app.post("/upload/project")
+def upload_project():
+    # Expect multipart with 'hlt' and 'l1' files
+    hlt_file = request.files.get('hlt') or request.files.get('hltFile')
+    l1_file = request.files.get('l1') or request.files.get('l1File')
+    if not hlt_file or not l1_file:
+        return jsonify({"ok": False, "error": "Provide both files: 'hlt' (CSV) and 'l1' (XML)"}), 400
+    try:
+        import io, re
+        # Parse HLT CSV
+        hlt_rows = [row for row in csv.reader(io.StringIO(hlt_file.read().decode('utf-8')))]
+        hlt_file.stream.seek(0)
+        hlt_names = _derive_columns_from_csv_rows(hlt_rows)
+        int_re = re.compile(r"^\d+$")
+        for r in hlt_rows[1:]:
+            for c in r[1:]:
+                s = str(c).strip()
+                if s == "" or not int_re.fullmatch(s):
+                    return jsonify({"ok": False, "error": f"Non-integer HLT cell value: '{s}'"}), 400
+        # Parse L1 XML
+        l1_text = l1_file.read().decode('utf-8')
+        l1_root = ET.fromstring(l1_text)
+        l1_file.stream.seek(0)
+        l1_names = _derive_columns_from_l1_root(l1_root)
+        num_re = re.compile(r"^\d+(?:\.\d{1,3})?$")
+        table_param = _find_l1_table(l1_root)
+        rows_node = table_param.find("rows") if table_param is not None else None
+        if rows_node is None:
+            return jsonify({"ok": False, "error": "L1 XML missing rows"}), 400
+        for row_node in rows_node.findall("row"):
+            line = (row_node.text or "").strip()
+            if not line:
+                continue
+            parts = [p.strip() for p in line.split(",")]
+            for cell in parts[1:]:
+                if cell == "" or not num_re.fullmatch(cell):
+                    return jsonify({"ok": False, "error": f"Non-numeric L1 cell value: '{cell}'"}), 400
+        # Columns compatibility
+        if hlt_names != l1_names:
+            diff = _diff_columns(hlt_names, l1_names)
+            return jsonify({"ok": False, "error": "Prescale columns mismatch between HLT CSV and L1 XML", "diff": diff, "hlt": hlt_names, "l1": l1_names}), 400
+        # Persist both
+        write_csv_rows(CSV_PATH, hlt_rows)
+        with _xml_write_lock:
+            ET.ElementTree(l1_root).write(L1_XML_PATH, encoding="utf-8", xml_declaration=True)
+        _write_canonical_columns(hlt_names)
+        return jsonify({"ok": True, "columns": hlt_names, "rows": len(hlt_rows) - 1})
+    except Exception as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 400
+
+
+@app.post("/upload/hlt")
+def upload_hlt():
+    # Expect multipart/form-data with file field 'file'
+    if 'file' not in request.files:
+        return jsonify({"ok": False, "error": "No file field"}), 400
+    f = request.files['file']
+    if not f or f.filename == "":
+        return jsonify({"ok": False, "error": "Empty filename"}), 400
+    try:
+        content = f.read().decode('utf-8')
+        import io, re
+        reader = csv.reader(io.StringIO(content))
+        rows = [row for row in reader]
+        names = _derive_columns_from_csv_rows(rows)
+        int_re = re.compile(r"^\d+$")
+        for r in rows[1:]:
+            for c in r[1:]:
+                s = str(c).strip()
+                if s == "" or not int_re.fullmatch(s):
+                    return jsonify({"ok": False, "error": f"Non-integer HLT cell value: '{s}'"}), 400
+        canonical = _read_canonical_columns()
+        l1_exists = os.path.exists(L1_XML_PATH)
+        # First-time rule: if no canonical and no L1 yet, require project import
+        if not canonical and not l1_exists:
+            return jsonify({"ok": False, "error": "First-time import requires both HLT CSV and L1 XML (use Import Project)"}), 400
+        # If canonical exists, enforce exact match
+        if canonical:
+            diff = _diff_columns(canonical, names)
+            if not diff["equal"]:
+                return jsonify({"ok": False, "error": "HLT CSV columns incompatible with current canonical model", "diff": diff, "expected": canonical, "provided": names}), 400
+        # If canonical absent but L1 exists, enforce match to L1
+        if not canonical and l1_exists:
+            tree = ET.parse(L1_XML_PATH)
+            l1_names = _get_l1_prescale_names(tree)
+            diff = _diff_columns(l1_names, names)
+            if not diff["equal"]:
+                return jsonify({"ok": False, "error": "HLT CSV columns incompatible with current L1 XML", "diff": diff, "expected": l1_names, "provided": names}), 400
+            _write_canonical_columns(names)
+        # Persist and apply
+        write_csv_rows(CSV_PATH, rows)
+        if os.path.exists(L1_XML_PATH):
+            _apply_columns_to_l1(names if names else _read_canonical_columns())
+        return jsonify({"ok": True, "columns": names, "rows": len(rows) - 1})
+    except Exception as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 400
+
+
+@app.post("/upload/l1")
+def upload_l1():
+    # Expect multipart/form-data with file field 'file'
+    if 'file' not in request.files:
+        return jsonify({"ok": False, "error": "No file field"}), 400
+    f = request.files['file']
+    if not f or f.filename == "":
+        return jsonify({"ok": False, "error": "Empty filename"}), 400
+    try:
+        content = f.read().decode('utf-8')
+        # Parse XML content in-memory
+        root = ET.fromstring(content)
+        # Numeric validation
+        table_param = _find_l1_table(root)
+        if table_param is None:
+            return jsonify({"ok": False, "error": "L1 XML missing <param id='prescales'> table"}), 400
+        cols_node = table_param.find("columns")
+        rows_node = table_param.find("rows")
+        if cols_node is None or rows_node is None or not (cols_node.text or "").strip():
+            return jsonify({"ok": False, "error": "L1 XML missing columns/rows"}), 400
+        names = _derive_columns_from_l1_root(root)
+        import re
+        num_re = re.compile(r"^\d+(?:\.\d{1,3})?$")
+        for row_node in rows_node.findall("row"):
+            line = (row_node.text or "").strip()
+            if not line:
+                continue
+            parts = [p.strip() for p in line.split(",")]
+            if len(parts) < 2:
+                return jsonify({"ok": False, "error": "L1 XML row too short"}), 400
+            for cell in parts[1:]:
+                if cell == "" or not num_re.fullmatch(cell):
+                    return jsonify({"ok": False, "error": f"Non-numeric L1 cell value: '{cell}'"}), 400
+        canonical = _read_canonical_columns()
+        csv_exists = os.path.exists(CSV_PATH)
+        # First-time rule: if no canonical and no CSV yet, require project import
+        if not canonical and not csv_exists:
+            return jsonify({"ok": False, "error": "First-time import requires both L1 XML and HLT CSV (use Import Project)"}), 400
+        # If canonical exists, enforce exact match
+        if canonical:
+            diff = _diff_columns(canonical, names)
+            if not diff["equal"]:
+                return jsonify({"ok": False, "error": "L1 XML columns incompatible with current canonical model", "diff": diff, "expected": canonical, "provided": names}), 400
+        # If canonical absent but CSV exists, enforce match to CSV
+        if not canonical and csv_exists:
+            rows = read_csv_rows(CSV_PATH)
+            csv_names = _derive_columns_from_csv_rows(rows)
+            diff = _diff_columns(csv_names, names)
+            if not diff["equal"]:
+                return jsonify({"ok": False, "error": "L1 XML columns incompatible with current HLT CSV", "diff": diff, "expected": csv_names, "provided": names}), 400
+            _write_canonical_columns(names)
+        # Persist and apply
+        with _xml_write_lock:
+            ET.ElementTree(root).write(L1_XML_PATH, encoding="utf-8", xml_declaration=True)
+        if os.path.exists(CSV_PATH):
+            _apply_columns_to_csv(names if names else _read_canonical_columns())
+        return jsonify({"ok": True, "columns": names})
+    except Exception as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 400
 
 
 if __name__ == "__main__":
