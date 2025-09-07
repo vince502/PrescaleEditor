@@ -1,0 +1,705 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>HLT Prescale Editor</title>
+    <style>
+      body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; margin: 0; }
+      header { padding: 12px 16px; background: #222; color: #fff; }
+      main { padding: 16px; display: flex; gap: 12px; }
+      .sidebar { width: 260px; min-width: 240px; border: 1px solid #e5e7eb; border-radius: 8px; padding: 10px; height: calc(100vh - 100px); overflow: auto; }
+      .sidebar h4 { margin: 4px 0 8px 0; }
+      .sidebar .versions { display: flex; flex-direction: column; gap: 6px; }
+      .sidebar .version-item { display: flex; justify-content: space-between; align-items: center; gap: 6px; border: 1px solid #eee; padding: 6px; border-radius: 6px; }
+      .content { flex: 1; min-width: 0; }
+      table { border-collapse: collapse; width: max-content; min-width: 100%; table-layout: auto; }
+      th, td { border: 1px solid #e5e7eb; padding: 6px 8px; font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      th { position: sticky; top: 0; background: #f9fafb; z-index: 1; }
+      td[contenteditable="true"] { background: #fff; }
+      tr:nth-child(even) td { background: #fcfcfd; }
+      .status { margin-left: 8px; font-size: 12px; color: #666; }
+      .container { overflow: auto; width: 100%; height: calc(100vh - 160px); border: 1px solid #e5e7eb; }
+      .group-row { background: #eef2f7; font-weight: 600; cursor: pointer; }
+      .group-row:hover { background: #e2e8f0; }
+      .toolbar { display: flex; gap: 8px; align-items: center; margin-bottom: 12px; }
+      .tabs { display: flex; gap: 8px; margin-bottom: 8px; }
+      .tab { padding: 6px 10px; border: 1px solid #d1d5db; background: #fff; border-radius: 6px; cursor: pointer; }
+      .tab.active { background: #e5e7eb; }
+      .configbar { display: none; gap: 8px; align-items: center; margin-bottom: 12px; }
+      .configbar.show { display: flex; }
+      dialog { border: 1px solid #d1d5db; border-radius: 8px; padding: 16px; }
+      #zbPanel { width: 640px; max-width: 90vw; }
+      .zb-col-label { display: block; margin: 4px 0 8px 0; color: #666; font-size: 12px; min-height: 1.2em; }
+      .form-row { display: flex; align-items: center; gap: 12px; margin: 8px 0; }
+      .form-label { min-width: 140px; color: #111; }
+      .form-control { flex: 1; }
+      .inline-gap { width: 24px; }
+      button { padding: 6px 10px; border: 1px solid #d1d5db; background: #fff; border-radius: 6px; cursor: pointer; }
+      button:hover { background: #f3f4f6; }
+      input[type="text"] { padding: 6px 10px; border: 1px solid #d1d5db; border-radius: 6px; width: 320px; }
+    </style>
+  </head>
+  <body>
+    <header>
+      <strong>HLT Prescale Editor</strong>
+      <span class="status" id="status">Ready</span>
+    </header>
+    <main>
+      <aside class="sidebar">
+        <h4>Versions</h4>
+        <div style="display:flex; gap:6px; margin-bottom:8px;">
+          <select id="verType">
+            <option value="l1">L1 XML</option>
+            <option value="hlt">HLT CSV</option>
+          </select>
+          <input id="verNote" type="text" placeholder="note" style="flex:1;">
+        </div>
+        <div style="display:flex; gap:6px; margin-bottom:10px;">
+          <button id="verSave">Save</button>
+          <button id="verRefresh">Refresh</button>
+        </div>
+        <div id="verList" class="versions"></div>
+      </aside>
+      <div class="content">
+      <div class="tabs">
+        <button class="tab active" id="tabHlt">HLT</button>
+        <button class="tab" id="tabL1">L1</button>
+      </div>
+      <div class="toolbar">
+        <button id="reloadBtn">Reload</button>
+        <a id="downloadBtn" href="/download/hlt" download>
+          <button type="button" id="downloadBtnInner">Download</button>
+        </a>
+        <label>
+          Filter rows:
+          <input type="text" id="rowFilter" placeholder="e.g. HLT_ZeroBias or algo name" />
+        </label>
+        <label style="margin-left:8px; display:flex; align-items:center; gap:6px;">
+          <input type="checkbox" id="clusterToggle" /> Cluster similar
+        </label>
+        <button id="expandAll" title="Expand all groups">Expand</button>
+        <button id="collapseAll" title="Collapse all groups">Collapse</button>
+      </div>
+      <div class="configbar" id="l1ConfigBar">
+        <button id="openConfig">Configure L1…</button>
+        <button id="openPerColumn">Per-column Config…</button>
+        <button id="assignZbDemo">Assign ZB (demo)</button>
+        <button id="assignZbPrime">Assign ZB (prime) …</button>
+        <button id="openZbPanel">ZB Config Panel</button>
+    <dialog id="zbPanel">
+      <form method="dialog">
+        <h3>ZeroBias Configuration</h3>
+        <div class="form-row">
+          <span class="form-label">Algorithm:</span>
+          <select id="zbAlgo" class="form-control"></select>
+        </div>
+        <div class="form-row">
+          <span class="form-label">Column index</span>
+          <input type="number" id="zbCol" min="1" value="1" style="width: 90px;"/>
+          <span class="inline-gap"></span>
+          <span class="form-label" style="min-width:auto;">Column name:</span>
+          <select id="zbColSelect" class="form-control"></select>
+        </div>
+        <div id="zbColLabel" class="zb-col-label" style="display:none;"></div>
+        <div class="form-row">
+          <span class="form-label">Target rate (Hz):</span>
+          <input type="number" id="zbTarget" min="0" step="0.1" value="1000" class="form-control"/>
+        </div>
+        <fieldset style="border:1px solid #d1d5db; border-radius:6px; padding:8px;">
+          <legend>Source of bunch/train counts</legend>
+          <label><input type="radio" name="zbSrc" value="scheme" checked> Scheme</label>
+          <select id="zbScheme"></select>
+          <br/>
+          <label><input type="radio" name="zbSrc" value="manual"> Manual</label>
+          <label>nrBunches <input type="number" id="zbBunches" min="0" value="0"></label>
+          <label style="margin-left:12px;">nrTrains <input type="number" id="zbTrains" min="0" value="0"></label>
+        </fieldset>
+        <menu>
+          <button id="zbApply" value="apply">Apply</button>
+          <button value="cancel">Close</button>
+        </menu>
+        <pre id="zbOut" style="max-height:200px; overflow:auto;"></pre>
+      </form>
+    </dialog>
+        <span id="configSummary"></span>
+      </div>
+      <div class="container">
+        <table id="csvTable">
+          <thead id="thead"></thead>
+          <tbody id="tbody"></tbody>
+        </table>
+      </div>
+      </div>
+    </main>
+
+    <dialog id="configDialog">
+      <form method="dialog">
+        <h3>L1 Configuration</h3>
+        <label>Filling scheme:
+          <select id="schemeSelect"></select>
+        </label>
+        <br/>
+        <label>Target ZeroBias rate (Hz):
+          <input type="number" id="targetRate" min="0" step="0.1" value="1000"/>
+        </label>
+        <menu>
+          <button id="previewBtn" value="preview">Preview</button>
+          <button id="applyBtn" value="apply">Apply</button>
+          <button value="cancel">Close</button>
+        </menu>
+        <pre id="previewOut" style="max-height:200px; overflow:auto;"></pre>
+      </form>
+    </dialog>
+
+    <dialog id="perColumnDialog">
+      <form method="dialog">
+        <h3>L1 Per-column Configuration</h3>
+        <div>
+          <label>Filling scheme for this config:
+            <select id="configSchemeSelect"></select>
+          </label>
+        </div>
+        <div id="perColumnContainer" style="max-height:320px; overflow:auto; margin-top:8px;"></div>
+        <label>Save as name:
+          <input type="text" id="configName" placeholder="my_run_plan"/>
+        </label>
+        <menu>
+          <button id="saveConfigBtn" value="save">Save Config</button>
+          <button id="loadConfigBtn" value="load">Load…</button>
+          <a id="downloadConfigLink" href="#" download style="display:none;">Download</a>
+          <button value="cancel">Close</button>
+        </menu>
+        <pre id="perColumnPreview" style="max-height:200px; overflow:auto;"></pre>
+      </form>
+    </dialog>
+
+    <script>
+      const statusEl = document.getElementById('status');
+      const theadEl = document.getElementById('thead');
+      const tbodyEl = document.getElementById('tbody');
+      const reloadBtn = document.getElementById('reloadBtn');
+      const rowFilterInput = document.getElementById('rowFilter');
+
+      let mode = 'hlt'; // 'hlt' or 'l1'
+      let header = [];
+      let data = [];
+      let clusterEnabled = false;
+      const collapsedGroups = new Set();
+
+      function getRowName(row) {
+        const idx = (mode === 'l1') ? 1 : 0; // L1: [Bit, Algorithm, ...], HLT: [Algorithm, ...]
+        return String((row && row[idx]) || '');
+      }
+
+      function setStatus(text) {
+        statusEl.textContent = text;
+      }
+
+      async function fetchData() {
+        setStatus('Loading…');
+        const res = await fetch(mode === 'hlt' ? '/data/hlt' : '/data/l1');
+        const json = await res.json();
+        if (json.error) {
+          setStatus(`Error: ${json.error}`);
+        }
+        header = json.header || [];
+        data = json.data || [];
+        renderTable();
+        setStatus('Loaded');
+      }
+
+      function getGroupKey(name) {
+        const n = String(name || '');
+        // Prefer strong keywords
+        if (/zerobias/i.test(n)) return 'ZeroBias';
+        if (/minimumbias/i.test(n)) return 'MinimumBias';
+        // Strip version suffix like _v12
+        const noVer = n.replace(/_v\d+$/i, '');
+        const parts = noVer.split('_');
+        if (parts.length >= 2) {
+          const tier = parts[0];
+          // Collapse numeric thresholds from the next token (e.g., DoubleEG, DoubleEG2, DoubleEG5 -> DoubleEG)
+          let base = parts[1].replace(/[0-9].*$/, '');
+          if (!base) base = parts[1];
+          return (tier === 'HLT' || tier === 'L1') ? `${tier}_${base}` : `${tier}_${base}`;
+        }
+        return noVer;
+      }
+
+      function renderTable() {
+        // Head
+        theadEl.innerHTML = '';
+        const trHead = document.createElement('tr');
+        header.forEach((h) => {
+          const th = document.createElement('th');
+          th.textContent = h;
+          trHead.appendChild(th);
+        });
+        theadEl.appendChild(trHead);
+
+        // Body
+        tbodyEl.innerHTML = '';
+        const filter = (rowFilterInput.value || '').toLowerCase();
+        if (!clusterEnabled) {
+          data.forEach((row, rIdx) => {
+            const rowName = getRowName(row);
+            if (filter && !rowName.toLowerCase().includes(filter)) {
+              return;
+            }
+            const tr = document.createElement('tr');
+            try {
+              const name = rowName;
+              if (/zerobias/i.test(name)) { tr.style.background = 'rgba(255, 240, 170, 0.6)'; }
+              if (/minimumbias/i.test(name)) { tr.style.background = 'rgba(170, 220, 255, 0.5)'; }
+            } catch {}
+            row.forEach((cell, cIdx) => {
+              const td = document.createElement('td');
+              const editable = cIdx > (mode === 'l1' ? 1 : 0);
+              if (editable) {
+                td.setAttribute('contenteditable', 'true');
+                td.addEventListener('blur', (e) => onCellEdit(rIdx, cIdx, e.target.textContent));
+                td.addEventListener('keydown', (e) => {
+                  if (e.key === 'Enter') { e.preventDefault(); td.blur(); }
+                });
+              }
+              td.textContent = cell;
+              tr.appendChild(td);
+            });
+            tbodyEl.appendChild(tr);
+          });
+          return;
+        }
+
+        // Cluster view
+        const groups = new Map();
+        data.forEach((row, rIdx) => {
+          const name = getRowName(row);
+          if (filter && !name.toLowerCase().includes(filter)) return;
+          const key = getGroupKey(name);
+          if (!groups.has(key)) groups.set(key, []);
+          groups.get(key).push({ row, rIdx });
+        });
+        const keys = Array.from(groups.keys()).sort();
+        keys.forEach((key) => {
+          // Group header row
+          const thr = document.createElement('tr');
+          thr.className = 'group-row';
+          const thd = document.createElement('td');
+          thd.colSpan = header.length;
+          thd.textContent = `${key} (${groups.get(key).length})`;
+          thr.appendChild(thd);
+          thr.addEventListener('click', () => {
+            if (collapsedGroups.has(key)) collapsedGroups.delete(key); else collapsedGroups.add(key);
+            renderTable();
+          });
+          tbodyEl.appendChild(thr);
+
+          if (collapsedGroups.has(key)) return;
+          groups.get(key).forEach(({ row, rIdx }) => {
+            const tr = document.createElement('tr');
+            try {
+              const name = getRowName(row);
+              if (/zerobias/i.test(name)) { tr.style.background = 'rgba(255, 240, 170, 0.6)'; }
+              if (/minimumbias/i.test(name)) { tr.style.background = 'rgba(170, 220, 255, 0.5)'; }
+            } catch {}
+            row.forEach((cell, cIdx) => {
+              const td = document.createElement('td');
+              const editable = cIdx > (mode === 'l1' ? 1 : 0);
+              if (editable) {
+                td.setAttribute('contenteditable', 'true');
+                td.addEventListener('blur', (e) => onCellEdit(rIdx, cIdx, e.target.textContent));
+                td.addEventListener('keydown', (e) => {
+                  if (e.key === 'Enter') { e.preventDefault(); td.blur(); }
+                });
+              }
+              td.textContent = cell;
+              tr.appendChild(td);
+            });
+            tbodyEl.appendChild(tr);
+          });
+        });
+      }
+
+      function isValidHltValue(v) {
+        // integer only, non-empty
+        const s = String(v).trim();
+        return /^\d+$/.test(s);
+      }
+
+      function isValidL1Value(v) {
+        // number with up to 3 decimals, non-empty
+        const s = String(v).trim();
+        return /^\d+(?:\.\d{1,3})?$/.test(s);
+      }
+
+      async function onCellEdit(rowIndex, colIndex, newValue) {
+        setStatus(`Saving r=${rowIndex} c=${colIndex}…`);
+        try {
+          // Front-end validation before sending
+          if (mode === 'hlt' && !isValidHltValue(newValue)) {
+            throw new Error('HLT prescale must be an integer');
+          }
+          if (mode === 'l1' && !isValidL1Value(newValue)) {
+            throw new Error('L1 prescale must be a number with up to 3 decimals');
+          }
+
+          const res = await fetch(mode === 'hlt' ? '/update/hlt' : '/update/l1', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ rowIndex, colIndex, value: newValue }),
+          });
+          const json = await res.json();
+          if (!json.ok) {
+            throw new Error(json.error || 'Unknown error');
+          }
+          // Update local data model so we don't need a full reload
+          if (!Array.isArray(data[rowIndex])) data[rowIndex] = [];
+          data[rowIndex][colIndex] = newValue;
+          setStatus('Saved');
+        } catch (err) {
+          console.error(err);
+          setStatus(`Error: ${err.message}`);
+          // Re-render to revert to last known value
+          renderTable();
+        }
+      }
+
+      reloadBtn.addEventListener('click', fetchData);
+      rowFilterInput.addEventListener('input', renderTable);
+
+      // Tabs behavior
+      const tabHlt = document.getElementById('tabHlt');
+      const tabL1 = document.getElementById('tabL1');
+      const downloadBtn = document.getElementById('downloadBtn');
+      const downloadBtnInner = document.getElementById('downloadBtnInner');
+      const assignZbDemoBtn = document.getElementById('assignZbDemo');
+      const assignZbPrimeBtn = document.getElementById('assignZbPrime');
+      const openZbPanelBtn = document.getElementById('openZbPanel');
+      const clusterToggle = document.getElementById('clusterToggle');
+      const expandAllBtn = document.getElementById('expandAll');
+      const collapseAllBtn = document.getElementById('collapseAll');
+      // Versions elements
+      const verType = document.getElementById('verType');
+      const verNote = document.getElementById('verNote');
+      const verSave = document.getElementById('verSave');
+      const verRefresh = document.getElementById('verRefresh');
+      const verList = document.getElementById('verList');
+      function setMode(newMode) {
+        if (mode === newMode) return;
+        mode = newMode;
+        tabHlt.classList.toggle('active', mode === 'hlt');
+        tabL1.classList.toggle('active', mode === 'l1');
+        downloadBtn.href = mode === 'hlt' ? '/download/hlt' : '/download/l1';
+        downloadBtnInner.textContent = mode === 'hlt' ? 'Download CSV' : 'Download XML';
+        document.getElementById('l1ConfigBar').classList.toggle('show', mode === 'l1');
+        rowFilterInput.value = '';
+        fetchData();
+      }
+      tabHlt.addEventListener('click', () => setMode('hlt'));
+      tabL1.addEventListener('click', () => setMode('l1'));
+
+      fetchData();
+      clusterToggle?.addEventListener('change', () => { clusterEnabled = !!clusterToggle.checked; renderTable(); });
+      expandAllBtn?.addEventListener('click', () => { collapsedGroups.clear(); renderTable(); });
+      collapseAllBtn?.addEventListener('click', () => {
+        // mark all current keys collapsed
+        const keys = new Set();
+        (data || []).forEach((row) => keys.add(getGroupKey(getRowName(row))));
+        collapsedGroups.clear();
+        keys.forEach(k => collapsedGroups.add(k));
+        renderTable();
+      });
+
+      // Versions sidebar logic
+      async function loadVersions() {
+        const t = verType.value;
+        const r = await fetch(`/versions/list?type=${encodeURIComponent(t)}`);
+        const j = await r.json();
+        verList.innerHTML = '';
+        if (!j.ok) { verList.textContent = j.error || 'Error'; return; }
+        (j.items || []).forEach(item => {
+          const div = document.createElement('div');
+          div.className = 'version-item';
+          const left = document.createElement('div');
+          left.style.flex = '1';
+          left.textContent = item.name;
+          const actions = document.createElement('div');
+          const dl = document.createElement('button'); dl.textContent = 'DL'; dl.onclick = () => { window.location = `/versions/download?type=${encodeURIComponent(t)}&name=${encodeURIComponent(item.name)}`; };
+          const rs = document.createElement('button'); rs.textContent = 'Restore'; rs.onclick = async () => {
+            const resp = await fetch('/versions/restore', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ type: t, name: item.name }) });
+            const resj = await resp.json();
+            if (!resj.ok) alert(resj.error || 'Restore error'); else { alert('Restored'); fetchData(); }
+          };
+          actions.appendChild(dl); actions.appendChild(rs);
+          div.appendChild(left); div.appendChild(actions);
+          verList.appendChild(div);
+        });
+      }
+      verRefresh.onclick = loadVersions;
+      verSave.onclick = async () => {
+        const t = verType.value; const note = verNote.value;
+        const r = await fetch('/versions/save', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ type: t, note }) });
+        const j = await r.json(); if (!j.ok) alert(j.error || 'Save error'); else loadVersions();
+      };
+      loadVersions();
+
+      // L1 Config modal logic
+      const configDialog = document.getElementById('configDialog');
+      const perColumnDialog = document.getElementById('perColumnDialog');
+      const openConfigBtn = document.getElementById('openConfig');
+      const openPerColumnBtn = document.getElementById('openPerColumn');
+      const perColumnContainer = document.getElementById('perColumnContainer');
+      const saveConfigBtn = document.getElementById('saveConfigBtn');
+      const loadConfigBtn = document.getElementById('loadConfigBtn');
+      const configNameInput = document.getElementById('configName');
+      const perColumnPreview = document.getElementById('perColumnPreview');
+      const downloadConfigLink = document.getElementById('downloadConfigLink');
+
+      async function buildPerColumnForm() {
+        const r = await fetch('/l1/header');
+        const j = await r.json();
+        const hdr = j.header || [];
+        // populate scheme list
+        const s = await fetch('/schemes').then(_ => _.json());
+        const configSchemeSelect = document.getElementById('configSchemeSelect');
+        configSchemeSelect.innerHTML = '';
+        (s.files || []).forEach(name => { const opt = document.createElement('option'); opt.value = name; opt.textContent = name; configSchemeSelect.appendChild(opt); });
+        // Column 0 is Algorithm name; configure from col 1 onward
+        perColumnContainer.innerHTML = '';
+        for (let i = 1; i < hdr.length; i++) {
+          const div = document.createElement('div');
+          div.style.marginBottom = '8px';
+          div.innerHTML = `
+            <fieldset style="border:1px solid #e5e7eb; border-radius:6px; padding:8px;">
+              <legend>${hdr[i]}</legend>
+              <label>ZB Hz <input type="number" step="0.1" min="0" data-col="${i}" class="pc-zb" value="0"></label>
+              <label style="margin-left:12px;">ZB Copy Hz <input type="number" step="0.1" min="0" data-col="${i}" class="pc-zbcopy" value="0"></label>
+              <label style="margin-left:12px;">Train Hz <input type="number" step="0.1" min="0" data-col="${i}" class="pc-train" value="0"></label>
+              <label style="margin-left:12px;">Bunch Hz <input type="number" step="0.1" min="0" data-col="${i}" class="pc-bunch" value="0"></label>
+              <label style="margin-left:12px;">Strategy
+                <select data-col="${i}" class="pc-strategy">
+                  <option value="equal">Equal</option>
+                  <option value="isolated-priority">Isolated Priority</option>
+                  <option value="train-priority">Train Priority</option>
+                </select>
+              </label>
+              <label style="margin-left:12px;">Notes <input type="text" data-col="${i}" class="pc-notes" placeholder="..."/></label>
+            </fieldset>
+          `;
+          perColumnContainer.appendChild(div);
+        }
+      }
+
+      openPerColumnBtn?.addEventListener('click', async () => {
+        await buildPerColumnForm();
+        perColumnDialog.showModal();
+      });
+
+      function collectPerColumnConfig() {
+        const perColumn = {};
+        const zb = {}; document.querySelectorAll('.pc-zb').forEach(inp => { const col = inp.getAttribute('data-col'); zb[col] = parseFloat(inp.value || '0'); });
+        const zbcopy = {}; document.querySelectorAll('.pc-zbcopy').forEach(inp => { const col = inp.getAttribute('data-col'); zbcopy[col] = parseFloat(inp.value || '0'); });
+        const train = {}; document.querySelectorAll('.pc-train').forEach(inp => { const col = inp.getAttribute('data-col'); train[col] = parseFloat(inp.value || '0'); });
+        const bunch = {}; document.querySelectorAll('.pc-bunch').forEach(inp => { const col = inp.getAttribute('data-col'); bunch[col] = parseFloat(inp.value || '0'); });
+        const strategies = {};
+        document.querySelectorAll('.pc-strategy').forEach(sel => {
+          const col = sel.getAttribute('data-col');
+          strategies[col] = sel.value;
+        });
+        const notes = {};
+        document.querySelectorAll('.pc-notes').forEach(inp => {
+          const col = inp.getAttribute('data-col');
+          notes[col] = inp.value || '';
+        });
+        return { scheme: document.getElementById('configSchemeSelect').value, perColumn: { zb, zbcopy, train, bunch }, strategies, notes };
+      }
+
+      saveConfigBtn?.addEventListener('click', async (e) => {
+        e.preventDefault();
+        const name = (configNameInput.value || '').trim();
+        const config = collectPerColumnConfig();
+        perColumnPreview.textContent = JSON.stringify(config, null, 2);
+        if (!name) { return; }
+        const r = await fetch('/l1/configs/save', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name, config }) });
+        const j = await r.json();
+        if (!j.ok) { perColumnPreview.textContent = 'Error: ' + (j.error || 'unknown'); return; }
+        downloadConfigLink.href = '/l1/configs/' + encodeURIComponent(j.file) + '/download';
+        downloadConfigLink.style.display = 'inline-block';
+        downloadConfigLink.textContent = 'Download ' + j.file;
+      });
+
+      loadConfigBtn?.addEventListener('click', async (e) => {
+        e.preventDefault();
+        const list = await fetch('/l1/configs').then(r => r.json());
+        const pick = prompt('Enter config filename to load:\n' + (list.files || []).join('\n'));
+        if (!pick) return;
+        const j = await fetch('/l1/configs/' + encodeURIComponent(pick)).then(r => r.json());
+        if (!j.ok) { perColumnPreview.textContent = 'Error: ' + (j.error || 'unknown'); return; }
+        const cfg = j.config || {};
+        // populate (new schema)
+        const pc = cfg.perColumn || {};
+        const zb = pc.zb || {}; document.querySelectorAll('.pc-zb').forEach(inp => { const col = inp.getAttribute('data-col'); inp.value = zb[col] ?? 0; });
+        const zbcopy = pc.zbcopy || {}; document.querySelectorAll('.pc-zbcopy').forEach(inp => { const col = inp.getAttribute('data-col'); inp.value = zbcopy[col] ?? 0; });
+        const train = pc.train || {}; document.querySelectorAll('.pc-train').forEach(inp => { const col = inp.getAttribute('data-col'); inp.value = train[col] ?? 0; });
+        const bunch = pc.bunch || {}; document.querySelectorAll('.pc-bunch').forEach(inp => { const col = inp.getAttribute('data-col'); inp.value = bunch[col] ?? 0; });
+        document.querySelectorAll('.pc-strategy').forEach(sel => { const col = sel.getAttribute('data-col'); sel.value = (cfg.strategies || {})[col] ?? 'equal'; });
+        document.querySelectorAll('.pc-notes').forEach(inp => { const col = inp.getAttribute('data-col'); inp.value = (cfg.notes || {})[col] ?? ''; });
+        const configSchemeSelect = document.getElementById('configSchemeSelect'); if (cfg.scheme) configSchemeSelect.value = cfg.scheme;
+        perColumnPreview.textContent = JSON.stringify(cfg, null, 2);
+        configNameInput.value = pick.replace(/\.json$/,'');
+      });
+      const schemeSelect = document.getElementById('schemeSelect');
+      const targetRateInput = document.getElementById('targetRate');
+      const previewBtn = document.getElementById('previewBtn');
+      const applyBtn = document.getElementById('applyBtn');
+      const previewOut = document.getElementById('previewOut');
+      const configSummary = document.getElementById('configSummary');
+
+      async function loadSchemes() {
+        const r = await fetch('/schemes');
+        const j = await r.json();
+        schemeSelect.innerHTML = '';
+        (j.files || []).forEach(name => {
+          const opt = document.createElement('option');
+          opt.value = name; opt.textContent = name;
+          schemeSelect.appendChild(opt);
+        });
+      }
+
+      openConfigBtn?.addEventListener('click', async () => {
+        await loadSchemes();
+        configDialog.showModal();
+      });
+
+      previewBtn?.addEventListener('click', async (e) => {
+        e.preventDefault();
+        const payload = { scheme: schemeSelect.value, targetRateHz: parseFloat(targetRateInput.value || '0') };
+        const r = await fetch('/l1/preview', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
+        const j = await r.json();
+        if (!j.ok) { previewOut.textContent = 'Error: ' + (j.error || 'unknown'); return; }
+        previewOut.textContent = JSON.stringify(j, null, 2);
+        configSummary.textContent = `Scheme: ${schemeSelect.value}, target: ${targetRateInput.value} Hz`;
+      });
+
+      applyBtn?.addEventListener('click', async (e) => {
+        e.preventDefault();
+        const payload = { scheme: schemeSelect.value, targetRateHz: parseFloat(targetRateInput.value || '0') };
+        const r = await fetch('/l1/apply', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
+        const j = await r.json();
+        if (!j.ok) { previewOut.textContent = 'Error: ' + (j.error || 'unknown'); return; }
+        previewOut.textContent = 'Apply job queued: ' + JSON.stringify(j);
+      });
+
+      // Demonstrate assigning ZeroBias prescale for one column/algorithm
+      assignZbDemoBtn?.addEventListener('click', async () => {
+        // Default algorithm and column selection
+        const algos = await fetch('/l1/algorithms').then(r => r.json());
+        const defaultAlgo = (algos.algorithms || []).find(a => a.includes('L1_ZeroBias')) || (algos.algorithms || [])[0];
+        const colStr = prompt('Enter column index to set (>=1):', '1');
+        if (!colStr) return;
+        const col = parseInt(colStr, 10);
+        const rateStr = prompt(`Target ZeroBias rate (Hz) for ${defaultAlgo}:`, '1000');
+        if (!rateStr) return;
+        const targetRateHz = parseFloat(rateStr);
+        const res = await fetch('/l1/assign-zb', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ algorithm: defaultAlgo, columnIndex: col, targetRateHz }) });
+        const j = await res.json();
+        if (!j.ok) { alert('Error: ' + (j.error || 'unknown')); return; }
+        alert(`Set ${j.algorithm} col ${j.columnIndex} to ${j.value}`);
+        fetchData();
+      });
+
+      assignZbPrimeBtn?.addEventListener('click', async () => {
+        const algos = await fetch('/l1/algorithms').then(r => r.json());
+        const defaultAlgo = (algos.algorithms || []).find(a => a.includes('L1_ZeroBias')) || (algos.algorithms || [])[0];
+        const colStr = prompt('Column index to set (>=1):', '1');
+        if (!colStr) return;
+        const col = parseInt(colStr, 10);
+        const rateStr = prompt(`Target ZB rate (Hz) for ${defaultAlgo}:`, '1000');
+        if (!rateStr) return;
+        const targetRateHz = parseFloat(rateStr);
+        // let user choose scheme from list
+        const schemes = await fetch('/schemes').then(r => r.json());
+        const scheme = prompt('Scheme filename (or absolute path):', (schemes.files || [])[0] || '');
+        if (!scheme) return;
+        const res = await fetch('/l1/assign-zb-prime', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ algorithm: defaultAlgo, columnIndex: col, targetRateHz, scheme }) });
+        const j = await res.json();
+        if (!j.ok) { alert('Error: ' + (j.error || 'unknown')); return; }
+        alert(`Set ${j.algorithm} col ${j.columnIndex} to PS=${j.prescale} (rate ~ ${j.actualRateHz.toFixed(1)} Hz)`);
+        fetchData();
+      });
+
+      // ZB Panel
+      const zbPanel = document.getElementById('zbPanel');
+      const zbAlgo = document.getElementById('zbAlgo');
+      const zbCol = document.getElementById('zbCol');
+      const zbColSelect = document.getElementById('zbColSelect');
+      const zbTarget = document.getElementById('zbTarget');
+      const zbScheme = document.getElementById('zbScheme');
+      const zbBunches = document.getElementById('zbBunches');
+      const zbTrains = document.getElementById('zbTrains');
+      const zbApply = document.getElementById('zbApply');
+      const zbOut = document.getElementById('zbOut');
+      let zbHeader = [];
+      async function populateZbPanel() {
+        const algos = await fetch('/l1/algorithms').then(r => r.json());
+        zbAlgo.innerHTML = '';
+        const filtered = (algos.algorithms || []).filter(a => /(ZeroBias|Bunch|Train|Orbit)/i.test(a));
+        (filtered.length ? filtered : (algos.algorithms || [])).forEach(a => { const opt = document.createElement('option'); opt.value=a; opt.textContent=a; zbAlgo.appendChild(opt); });
+        const schemes = await fetch('/schemes').then(r => r.json());
+        zbScheme.innerHTML = '';
+        (schemes.files || []).forEach(s => { const opt = document.createElement('option'); opt.value=s; opt.textContent=s; zbScheme.appendChild(opt); });
+        const hdr = await fetch('/l1/header').then(r => r.json());
+        zbHeader = hdr.header || [];
+        // populate column name select from header (skip index 0 which is Algorithm)
+        zbColSelect.innerHTML = '';
+        for (let i = 1; i < zbHeader.length; i++) {
+          const opt = document.createElement('option');
+          opt.value = String(i);
+          opt.textContent = zbHeader[i];
+          zbColSelect.appendChild(opt);
+        }
+        // sync initial selection
+        zbColSelect.value = zbCol.value;
+        updateZbColLabel();
+      }
+      function updateZbColLabel() {
+        const idx = parseInt(zbCol.value || '1', 10);
+        const name = (zbHeader && zbHeader[idx]) ? zbHeader[idx] : '(invalid)';
+        document.getElementById('zbColLabel').textContent = `Column: ${name}`;
+      }
+      zbCol?.addEventListener('input', () => {
+        // clamp and sync select
+        let idx = parseInt(zbCol.value || '1', 10);
+        if (Number.isNaN(idx)) idx = 1;
+        const maxIdx = Math.max(1, (zbHeader?.length || 2) - 1);
+        if (idx < 1) idx = 1; if (idx > maxIdx) idx = maxIdx;
+        zbCol.value = String(idx);
+        zbColSelect.value = String(idx);
+        updateZbColLabel();
+      });
+      zbColSelect?.addEventListener('change', () => {
+        zbCol.value = zbColSelect.value || '1';
+        updateZbColLabel();
+      });
+      openZbPanelBtn?.addEventListener('click', async () => { await populateZbPanel(); zbPanel.showModal(); });
+      zbApply?.addEventListener('click', async (e) => {
+        e.preventDefault();
+        const src = (document.querySelector('input[name="zbSrc"]:checked') || {}).value;
+        const payload = { algorithm: zbAlgo.value, columnIndex: parseInt(zbCol.value, 10), targetRateHz: parseFloat(zbTarget.value) };
+        if (src === 'manual') {
+          payload.nrBunches = parseInt(zbBunches.value || '0', 10);
+          payload.nrTrains = parseInt(zbTrains.value || '0', 10);
+        } else {
+          payload.scheme = zbScheme.value;
+        }
+        const r = await fetch('/l1/assign-zb-prime', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
+        const j = await r.json();
+        zbOut.textContent = JSON.stringify(j, null, 2);
+        if (j.ok) { fetchData(); }
+      });
+    </script>
+  </body>
+  </html>
+
+
