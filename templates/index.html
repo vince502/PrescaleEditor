@@ -13,6 +13,12 @@
       .sidebar .versions { display: flex; flex-direction: column; gap: 6px; }
       .sidebar .version-item { display: flex; justify-content: space-between; align-items: center; gap: 6px; border: 1px solid #eee; padding: 6px; border-radius: 6px; }
       .content { flex: 1; min-width: 0; }
+      .rightbar { width: 260px; min-width: 220px; border: 1px solid #e5e7eb; border-radius: 8px; padding: 10px; height: calc(100vh - 100px); overflow: auto; display: none; }
+      .rightbar h4 { margin: 4px 0 8px 0; }
+      .alg-list { display: flex; flex-direction: column; gap: 4px; }
+      .alg-item { display: flex; align-items: center; gap: 8px; }
+      .resizer { width: 4px; cursor: col-resize; background: transparent; }
+      .resizer:hover { background: #e5e7eb; }
       table { border-collapse: collapse; width: max-content; min-width: 100%; table-layout: auto; }
       th, td { border: 1px solid #e5e7eb; padding: 6px 8px; font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
       th { position: sticky; top: 0; background: #f9fafb; z-index: 1; }
@@ -46,7 +52,7 @@
       <span class="status" id="status">Ready</span>
     </header>
     <main>
-      <aside class="sidebar">
+      <aside class="sidebar" id="leftBar">
         <h4>Versions</h4>
         <div style="display:flex; gap:6px; margin-bottom:8px;">
           <select id="verType">
@@ -61,6 +67,7 @@
         </div>
         <div id="verList" class="versions"></div>
       </aside>
+      <div class="resizer" id="leftResizer"></div>
       <div class="content">
       <div class="tabs">
         <button class="tab active" id="tabHlt">HLT</button>
@@ -71,6 +78,8 @@
         <a id="downloadBtn" href="/download/hlt" download>
           <button type="button" id="downloadBtnInner">Download</button>
         </a>
+        <button id="toggleLeft">Left panel</button>
+        <button id="toggleRight">Right panel</button>
         <label>
           Filter rows:
           <input type="text" id="rowFilter" placeholder="e.g. HLT_ZeroBias or algo name" />
@@ -81,15 +90,32 @@
         <button id="expandAll" title="Expand all groups">Expand</button>
         <button id="collapseAll" title="Collapse all groups">Collapse</button>
       </div>
+      <div class="toolbar" id="l1TrendControls" style="display:none;">
+        <label style="display:flex; align-items:center; gap:6px;">
+          <input type="checkbox" id="l1TrendToggle" /> Trend plot
+        </label>
+        <label>Algorithm:
+          <select id="l1TrendAlgo"></select>
+        </label>
+      </div>
+      <div id="l1TrendWrap" style="display:none; margin:6px 0 8px 0;">
+        <canvas id="l1TrendCanvas" width="900" height="160" style="border:1px solid #e5e7eb; border-radius:6px; background:#fff;"></canvas>
+      </div>
       <div class="configbar" id="l1ConfigBar">
         <button id="openConfig">Configure L1…</button>
         <button id="openPerColumn">Per-column Config…</button>
-        <button id="assignZbDemo">Assign ZB (demo)</button>
-        <button id="assignZbPrime">Assign ZB (prime) …</button>
         <button id="openZbPanel">ZB Config Panel</button>
     <dialog id="zbPanel">
       <form method="dialog">
         <h3>ZeroBias Configuration</h3>
+        <div class="form-row">
+          <label style="display:flex; align-items:center; gap:8px;">
+            <input type="checkbox" id="zbShowPlot" /> Show prescale trend
+          </label>
+        </div>
+        <div class="form-row" id="zbPlotWrap" style="display:none;">
+          <canvas id="zbPlot" width="600" height="160" style="border:1px solid #e5e7eb; border-radius:6px; background:#fff;"></canvas>
+        </div>
         <div class="form-row">
           <span class="form-label">Algorithm:</span>
           <select id="zbAlgo" class="form-control"></select>
@@ -131,6 +157,15 @@
         </table>
       </div>
       </div>
+      <div class="resizer" id="rightResizer"></div>
+      <aside class="rightbar" id="l1RightBar">
+        <h4>L1 Selection</h4>
+        <div style="display:flex; gap:6px; margin-bottom:8px;">
+          <button id="plotSelected">Plot selected</button>
+          <button id="clearSelected">Clear</button>
+        </div>
+        <div id="algList" class="alg-list"></div>
+      </aside>
     </main>
 
     <dialog id="configDialog">
@@ -207,19 +242,34 @@
         data = json.data || [];
         renderTable();
         setStatus('Loaded');
+        if (mode === 'l1') { populateL1TrendFromData(); drawL1Trend(); }
       }
 
       function getGroupKey(name) {
         const n = String(name || '');
-        // Prefer strong keywords
+        // In HLT mode, prioritize prefix-based grouping first
+        if (mode === 'hlt') {
+          if (/^Dataset_/i.test(n)) return 'Dataset';
+          if (/^AlCa_/i.test(n)) return 'AlCa';
+          if (/^DQM_/i.test(n)) return 'DQM';
+          if (/^HLT_/i.test(n)) {
+            // Sub-cluster by first token after HLT_ (strip numeric tails)
+            const m = n.match(/^HLT_([^_]+)/i);
+            if (m && m[1]) {
+              const base = m[1].replace(/[0-9].*$/, '');
+              return `HLT_${base}`;
+            }
+            return 'HLT_MISC';
+          }
+        }
+        // Then handle special keywords
         if (/zerobias/i.test(n)) return 'ZeroBias';
         if (/minimumbias/i.test(n)) return 'MinimumBias';
-        // Strip version suffix like _v12
+        // Strip version suffix like _v12 and collapse thresholds
         const noVer = n.replace(/_v\d+$/i, '');
         const parts = noVer.split('_');
         if (parts.length >= 2) {
           const tier = parts[0];
-          // Collapse numeric thresholds from the next token (e.g., DoubleEG, DoubleEG2, DoubleEG5 -> DoubleEG)
           let base = parts[1].replace(/[0-9].*$/, '');
           if (!base) base = parts[1];
           return (tier === 'HLT' || tier === 'L1') ? `${tier}_${base}` : `${tier}_${base}`;
@@ -373,8 +423,6 @@
       const tabL1 = document.getElementById('tabL1');
       const downloadBtn = document.getElementById('downloadBtn');
       const downloadBtnInner = document.getElementById('downloadBtnInner');
-      const assignZbDemoBtn = document.getElementById('assignZbDemo');
-      const assignZbPrimeBtn = document.getElementById('assignZbPrime');
       const openZbPanelBtn = document.getElementById('openZbPanel');
       const clusterToggle = document.getElementById('clusterToggle');
       const expandAllBtn = document.getElementById('expandAll');
@@ -385,6 +433,37 @@
       const verSave = document.getElementById('verSave');
       const verRefresh = document.getElementById('verRefresh');
       const verList = document.getElementById('verList');
+      // Sidebar toggles and resizers
+      const leftBar = document.getElementById('leftBar');
+      const rightBar = document.getElementById('l1RightBar');
+      const leftResizer = document.getElementById('leftResizer');
+      const rightResizer = document.getElementById('rightResizer');
+      const toggleLeftBtn = document.getElementById('toggleLeft');
+      const toggleRightBtn = document.getElementById('toggleRight');
+      toggleLeftBtn.onclick = () => { leftBar.style.display = (leftBar.style.display === 'none' ? 'block' : 'none'); };
+      toggleRightBtn.onclick = () => { if (mode !== 'l1') return; rightBar.style.display = (rightBar.style.display === 'none' ? 'block' : 'none'); };
+      function initResizer(resizer, side) {
+        let startX = 0; let startW = 0;
+        resizer.addEventListener('mousedown', (e) => {
+          startX = e.clientX;
+          startW = (side === 'left' ? leftBar.offsetWidth : rightBar.offsetWidth);
+          document.documentElement.style.cursor = 'col-resize';
+          function onMove(ev) {
+            const dx = ev.clientX - startX;
+            const newW = Math.max(160, startW + (side === 'left' ? dx : -dx));
+            if (side === 'left') leftBar.style.width = newW + 'px'; else rightBar.style.width = newW + 'px';
+          }
+          function onUp() {
+            document.removeEventListener('mousemove', onMove);
+            document.removeEventListener('mouseup', onUp);
+            document.documentElement.style.cursor = '';
+          }
+          document.addEventListener('mousemove', onMove);
+          document.addEventListener('mouseup', onUp);
+        });
+      }
+      initResizer(leftResizer, 'left');
+      initResizer(rightResizer, 'right');
       function setMode(newMode) {
         if (mode === newMode) return;
         mode = newMode;
@@ -393,14 +472,27 @@
         downloadBtn.href = mode === 'hlt' ? '/download/hlt' : '/download/l1';
         downloadBtnInner.textContent = mode === 'hlt' ? 'Download CSV' : 'Download XML';
         document.getElementById('l1ConfigBar').classList.toggle('show', mode === 'l1');
+        l1TrendControls.style.display = mode === 'l1' ? 'flex' : 'none';
+        l1TrendWrap.style.display = (mode === 'l1' && l1TrendToggle.checked) ? 'block' : 'none';
+        l1RightBar.style.display = mode === 'l1' ? 'block' : 'none';
         rowFilterInput.value = '';
+        // Default collapse datasets group when in HLT and clustering is enabled
+        if (mode === 'hlt' && clusterEnabled) {
+          collapsedGroups.add('Dataset');
+        }
         fetchData();
       }
       tabHlt.addEventListener('click', () => setMode('hlt'));
       tabL1.addEventListener('click', () => setMode('l1'));
 
       fetchData();
-      clusterToggle?.addEventListener('change', () => { clusterEnabled = !!clusterToggle.checked; renderTable(); });
+      clusterToggle?.addEventListener('change', () => {
+        clusterEnabled = !!clusterToggle.checked;
+        if (clusterEnabled && mode === 'hlt') {
+          collapsedGroups.add('Dataset');
+        }
+        renderTable();
+      });
       expandAllBtn?.addEventListener('click', () => { collapsedGroups.clear(); renderTable(); });
       collapseAllBtn?.addEventListener('click', () => {
         // mark all current keys collapsed
@@ -443,6 +535,62 @@
         const j = await r.json(); if (!j.ok) alert(j.error || 'Save error'); else loadVersions();
       };
       loadVersions();
+      const l1TrendCanvas = document.getElementById('l1TrendCanvas');
+      const l1RightBar = document.getElementById('l1RightBar');
+      const algList = document.getElementById('algList');
+      const plotSelectedBtn = document.getElementById('plotSelected');
+      const clearSelectedBtn = document.getElementById('clearSelected');
+      function populateL1TrendFromData() {
+        if (mode !== 'l1') return;
+        l1TrendAlgo.innerHTML = '';
+        const names = new Set();
+        (data || []).forEach(r => { const n = getRowName(r); if (n) names.add(n); });
+        Array.from(names).sort().forEach(n => { const o = document.createElement('option'); o.value = n; o.textContent = n; l1TrendAlgo.appendChild(o); });
+        // Populate rightbar checkboxes
+        algList.innerHTML = '';
+        Array.from(names).sort().forEach(n => {
+          const div = document.createElement('div'); div.className = 'alg-item';
+          const cb = document.createElement('input'); cb.type = 'checkbox'; cb.value = n;
+          const lab = document.createElement('label'); lab.textContent = n; lab.style.flex = '1';
+          lab.style.userSelect = 'none';
+          div.appendChild(cb); div.appendChild(lab); algList.appendChild(div);
+        });
+      }
+      function drawL1Trend() {
+        if (mode !== 'l1' || !l1TrendToggle.checked) { l1TrendWrap.style.display = 'none'; return; }
+        l1TrendWrap.style.display = 'block';
+        const ctx = l1TrendCanvas.getContext('2d');
+        ctx.clearRect(0, 0, l1TrendCanvas.width, l1TrendCanvas.height);
+        // Collect selected algorithms from rightbar; if none selected, fall back to single dropdown algo
+        const selected = Array.from(algList.querySelectorAll('input[type="checkbox"]:checked')).map(cb => cb.value);
+        const series = (selected.length ? selected : [l1TrendAlgo.value]).map(name => {
+          const row = (data || []).find(r => getRowName(r) === name);
+          if (!row) return null;
+          const vals = row.slice(2).map(v => { const x = parseFloat(String(v).trim()); return Number.isFinite(x) ? x : 0; });
+          return { name, vals };
+        }).filter(Boolean);
+        if (!series.length) return;
+        // Determine global max
+        const maxV = Math.max(1, ...series.flatMap(s => s.vals));
+        const w = l1TrendCanvas.width, h = l1TrendCanvas.height;
+        const padL = 30, padR = 10, padT = 10, padB = 20;
+        const innerW = w - padL - padR, innerH = h - padT - padB;
+        ctx.strokeStyle = '#cbd5e1'; ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(padL, padT); ctx.lineTo(padL, padT + innerH); ctx.lineTo(padL + innerW, padT + innerH); ctx.stroke();
+        ctx.fillStyle = '#64748b'; ctx.font = '10px sans-serif';
+        for (let i = 0; i <= 4; i++) { const yv = (maxV * i) / 4; const y = padT + innerH - (yv / maxV) * innerH; ctx.fillText(yv.toFixed(0), 2, y + 3); ctx.strokeStyle = '#f1f5f9'; ctx.beginPath(); ctx.moveTo(padL, y); ctx.lineTo(padL + innerW, y); ctx.stroke(); }
+        // draw multiple series with different colors
+        const palette = ['#0ea5e9', '#10b981', '#ef4444', '#f59e0b', '#8b5cf6', '#14b8a6'];
+        series.forEach((s, si) => {
+          const vals = s.vals;
+          ctx.strokeStyle = palette[si % palette.length]; ctx.lineWidth = 2; ctx.beginPath();
+          vals.forEach((v, i) => { const x = padL + (vals.length <= 1 ? 0 : (i / (vals.length - 1)) * innerW); const y = padT + innerH - (v / maxV) * innerH; if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y); });
+          ctx.stroke();
+        });
+      }
+      l1TrendToggle?.addEventListener('change', drawL1Trend);
+      l1TrendAlgo?.addEventListener('change', drawL1Trend);
+      plotSelectedBtn?.addEventListener('click', drawL1Trend);
+      clearSelectedBtn?.addEventListener('click', () => { algList.querySelectorAll('input[type="checkbox"]').forEach(cb => cb.checked = false); drawL1Trend(); });
 
       // L1 Config modal logic
       const configDialog = document.getElementById('configDialog');
@@ -591,46 +739,11 @@
         previewOut.textContent = 'Apply job queued: ' + JSON.stringify(j);
       });
 
-      // Demonstrate assigning ZeroBias prescale for one column/algorithm
-      assignZbDemoBtn?.addEventListener('click', async () => {
-        // Default algorithm and column selection
-        const algos = await fetch('/l1/algorithms').then(r => r.json());
-        const defaultAlgo = (algos.algorithms || []).find(a => a.includes('L1_ZeroBias')) || (algos.algorithms || [])[0];
-        const colStr = prompt('Enter column index to set (>=1):', '1');
-        if (!colStr) return;
-        const col = parseInt(colStr, 10);
-        const rateStr = prompt(`Target ZeroBias rate (Hz) for ${defaultAlgo}:`, '1000');
-        if (!rateStr) return;
-        const targetRateHz = parseFloat(rateStr);
-        const res = await fetch('/l1/assign-zb', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ algorithm: defaultAlgo, columnIndex: col, targetRateHz }) });
-        const j = await res.json();
-        if (!j.ok) { alert('Error: ' + (j.error || 'unknown')); return; }
-        alert(`Set ${j.algorithm} col ${j.columnIndex} to ${j.value}`);
-        fetchData();
-      });
-
-      assignZbPrimeBtn?.addEventListener('click', async () => {
-        const algos = await fetch('/l1/algorithms').then(r => r.json());
-        const defaultAlgo = (algos.algorithms || []).find(a => a.includes('L1_ZeroBias')) || (algos.algorithms || [])[0];
-        const colStr = prompt('Column index to set (>=1):', '1');
-        if (!colStr) return;
-        const col = parseInt(colStr, 10);
-        const rateStr = prompt(`Target ZB rate (Hz) for ${defaultAlgo}:`, '1000');
-        if (!rateStr) return;
-        const targetRateHz = parseFloat(rateStr);
-        // let user choose scheme from list
-        const schemes = await fetch('/schemes').then(r => r.json());
-        const scheme = prompt('Scheme filename (or absolute path):', (schemes.files || [])[0] || '');
-        if (!scheme) return;
-        const res = await fetch('/l1/assign-zb-prime', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ algorithm: defaultAlgo, columnIndex: col, targetRateHz, scheme }) });
-        const j = await res.json();
-        if (!j.ok) { alert('Error: ' + (j.error || 'unknown')); return; }
-        alert(`Set ${j.algorithm} col ${j.columnIndex} to PS=${j.prescale} (rate ~ ${j.actualRateHz.toFixed(1)} Hz)`);
-        fetchData();
-      });
-
       // ZB Panel
       const zbPanel = document.getElementById('zbPanel');
+      const zbShowPlot = document.getElementById('zbShowPlot');
+      const zbPlotWrap = document.getElementById('zbPlotWrap');
+      const zbPlot = document.getElementById('zbPlot');
       const zbAlgo = document.getElementById('zbAlgo');
       const zbCol = document.getElementById('zbCol');
       const zbColSelect = document.getElementById('zbColSelect');
@@ -641,11 +754,49 @@
       const zbApply = document.getElementById('zbApply');
       const zbOut = document.getElementById('zbOut');
       let zbHeader = [];
+      function drawZbPlot() {
+        if (!zbShowPlot.checked || mode !== 'l1') { zbPlotWrap.style.display = 'none'; return; }
+        zbPlotWrap.style.display = 'flex';
+        const ctx = zbPlot.getContext('2d');
+        ctx.clearRect(0, 0, zbPlot.width, zbPlot.height);
+        // find selected algorithm row in current data (L1: row[1] is Algorithm)
+        const alg = zbAlgo.value;
+        const row = (data || []).find(r => String(r[1] || '') === alg);
+        if (!row) return;
+        // prescales start at index 2 for L1 (Bit, Algorithm, ...)
+        const values = row.slice(2).map(v => {
+          const num = parseFloat(String(v).trim());
+          return Number.isFinite(num) ? num : 0;
+        });
+        const w = zbPlot.width, h = zbPlot.height;
+        const padL = 30, padR = 10, padT = 10, padB = 20;
+        const innerW = w - padL - padR, innerH = h - padT - padB;
+        const maxV = Math.max(1, ...values);
+        // axes
+        ctx.strokeStyle = '#cbd5e1'; ctx.lineWidth = 1;
+        ctx.beginPath(); ctx.moveTo(padL, padT); ctx.lineTo(padL, padT + innerH); ctx.lineTo(padL + innerW, padT + innerH); ctx.stroke();
+        // y ticks
+        ctx.fillStyle = '#64748b'; ctx.font = '10px sans-serif';
+        for (let i = 0; i <= 4; i++) {
+          const yV = (maxV * i) / 4;
+          const y = padT + innerH - (yV / maxV) * innerH;
+          ctx.fillText(yV.toFixed(0), 2, y + 3);
+          ctx.strokeStyle = '#f1f5f9'; ctx.beginPath(); ctx.moveTo(padL, y); ctx.lineTo(padL + innerW, y); ctx.stroke();
+        }
+        // line
+        ctx.strokeStyle = '#2563eb'; ctx.lineWidth = 2; ctx.beginPath();
+        values.forEach((v, i) => {
+          const x = padL + (values.length <= 1 ? 0 : (i / (values.length - 1)) * innerW);
+          const y = padT + innerH - (v / maxV) * innerH;
+          if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+        });
+        ctx.stroke();
+      }
+      zbShowPlot?.addEventListener('change', drawZbPlot);
       async function populateZbPanel() {
         const algos = await fetch('/l1/algorithms').then(r => r.json());
         zbAlgo.innerHTML = '';
-        const filtered = (algos.algorithms || []).filter(a => /(ZeroBias|Bunch|Train|Orbit)/i.test(a));
-        (filtered.length ? filtered : (algos.algorithms || [])).forEach(a => { const opt = document.createElement('option'); opt.value=a; opt.textContent=a; zbAlgo.appendChild(opt); });
+        (algos.algorithms || []).forEach(a => { const opt = document.createElement('option'); opt.value=a; opt.textContent=a; zbAlgo.appendChild(opt); });
         const schemes = await fetch('/schemes').then(r => r.json());
         zbScheme.innerHTML = '';
         (schemes.files || []).forEach(s => { const opt = document.createElement('option'); opt.value=s; opt.textContent=s; zbScheme.appendChild(opt); });
@@ -662,6 +813,7 @@
         // sync initial selection
         zbColSelect.value = zbCol.value;
         updateZbColLabel();
+        drawZbPlot();
       }
       function updateZbColLabel() {
         const idx = parseInt(zbCol.value || '1', 10);
@@ -677,12 +829,15 @@
         zbCol.value = String(idx);
         zbColSelect.value = String(idx);
         updateZbColLabel();
+        drawZbPlot();
       });
       zbColSelect?.addEventListener('change', () => {
         zbCol.value = zbColSelect.value || '1';
         updateZbColLabel();
+        drawZbPlot();
       });
-      openZbPanelBtn?.addEventListener('click', async () => { await populateZbPanel(); zbPanel.showModal(); });
+      zbAlgo?.addEventListener('change', drawZbPlot);
+      openZbPanelBtn?.addEventListener('click', async () => { await populateZbPanel(); zbShowPlot.checked = true; drawZbPlot(); zbPanel.showModal(); });
       zbApply?.addEventListener('click', async (e) => {
         e.preventDefault();
         const src = (document.querySelector('input[name="zbSrc"]:checked') || {}).value;
